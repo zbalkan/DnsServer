@@ -1,0 +1,70 @@
+name: ML-DSA server foundation
+
+on:
+  push:
+    branches:
+      - test/mldsa44-dnssec-authoritative
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SERVER_REVISION: 4f79936d00cc40c287cdd2f8cfbe59f76e3a9b2c
+  LIBRARY_REVISION: 558c88490a098cb21b9d4f8ce1afabdea4f6a0be
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: DnsServer
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: zbalkan/TechnitiumLibrary
+          ref: ${{ env.LIBRARY_REVISION }}
+          path: TechnitiumLibrary
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.404'
+      - name: Verify source revisions
+        shell: pwsh
+        run: |
+          $actual = git -C TechnitiumLibrary rev-parse HEAD
+          if ($actual -ne $env:LIBRARY_REVISION) { throw "Unexpected library revision: $actual" }
+          git -C DnsServer diff --exit-code $env:SERVER_REVISION HEAD -- . ':(exclude).github/workflows/mldsa-server-foundation.yml' ':(exclude)tests/MLDsaAuthoritative/**'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Library revision: $actual (PR #85; not yet merged)"
+          Write-Host "Server production revision: $env:SERVER_REVISION"
+          dotnet --info
+          if ((dotnet --version) -ne '10.0.404') { throw 'Unexpected SDK' }
+      - name: Build companion assemblies
+        shell: pwsh
+        working-directory: TechnitiumLibrary
+        run: |
+          foreach ($project in @('TechnitiumLibrary.Net', 'TechnitiumLibrary.ByteTree', 'TechnitiumLibrary.Security.OTP')) {
+            dotnet build "$project/$project.csproj" --configuration Release
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Build server application
+        working-directory: DnsServer
+        run: dotnet build DnsServerApp/DnsServerApp.csproj --configuration Release
+      - name: Report and verify resolved dependencies
+        shell: pwsh
+        run: |
+          foreach ($project in @('TechnitiumLibrary/TechnitiumLibrary.Net/TechnitiumLibrary.Net.csproj', 'DnsServer/DnsServerCore/DnsServerCore.csproj', 'DnsServer/DnsServerApp/DnsServerApp.csproj')) {
+            dotnet list $project package --include-transitive
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $assets = Get-Content (Join-Path (Split-Path $project) 'obj/project.assets.json') -Raw | ConvertFrom-Json
+            $versions = @($assets.libraries.PSObject.Properties.Name | Where-Object { $_ -like 'BouncyCastle.Cryptography/*' })
+            if ($versions.Count -ne 1 -or $versions[0] -ne 'BouncyCastle.Cryptography/2.7.0') { throw "Unexpected BouncyCastle resolution for $project : $versions" }
+          }
+      - name: Run authoritative key and signing qualification
+        working-directory: DnsServer
+        run: dotnet run --project tests/MLDsaAuthoritative/MLDsaAuthoritative.csproj --configuration Release
