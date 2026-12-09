@@ -42,6 +42,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Host "Library revision: $actual (PR #85; not yet merged)"
           Write-Host "Server production revision: $env:SERVER_REVISION"
+          '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' | Set-Content -Path global.json -Encoding utf8
           dotnet --info
           if ((dotnet --version) -ne '10.0.404') { throw 'Unexpected SDK' }
       - name: Build companion assemblies
